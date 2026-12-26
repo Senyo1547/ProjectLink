@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +57,7 @@ func TestPairAndReturn(t *testing.T) {
 		t.Fatal("unexpected automation")
 	}
 	must(os.WriteFile(filepath.Join(p, "task.md"), []byte("edited"), 0600))
+	must(os.WriteFile(filepath.Join(p, "unchecked.md"), []byte("local only"), 0600))
 	l, e := d.scanAt(p)
 	must(e)
 	if !strings.Contains(l.Diff, "task.md") {
@@ -62,8 +65,14 @@ func TestPairAndReturn(t *testing.T) {
 	}
 	must(os.WriteFile(filepath.Join(p, "task.md"), []byte("edited after preview"), 0600))
 	must(d.action("return", []string{"task.md"}))
-	dest := until(t, h, "done").Path
-	until(t, d, "done")
+	received, sent := until(t, h, "done"), until(t, d, "done")
+	if received.Count != 1 || sent.Count != received.Count || received.Size != len("edited") || sent.Size != received.Size {
+		t.Fatal("incorrect return totals")
+	}
+	dest := received.Path
+	if _, e := os.Stat(filepath.Join(dest, "unchecked.md")); !os.IsNotExist(e) {
+		t.Fatal("unchecked file returned")
+	}
 	b, e := os.ReadFile(filepath.Join(dest, "task.md"))
 	must(e)
 	if string(b) != "edited" {
@@ -89,5 +98,28 @@ func TestDecline(t *testing.T) {
 	v := until(t, d, "failed")
 	if v.Path != "" || v.Count != 0 {
 		t.Fatal("sent before confirmation")
+	}
+}
+
+func TestReturnRequiresSaveConfirmation(t *testing.T) {
+	for _, op := range []string{"", "log", "ack"} {
+		t.Run("reply="+op, func(t *testing.T) {
+			d := newSession("Dev")
+			defer d.stop()
+			d.v.Phase = "work"
+			d.preview = Files{"note.md": []byte("edited")}
+			must(d.action("return", []string{"note.md"}))
+			var reply bytes.Buffer
+			if op != "" {
+				must(send(&reply, Msg{Op: op}))
+			}
+			ch := struct {
+				io.Reader
+				io.Writer
+			}{&reply, io.Discard}
+			if err := d.work(ch, "", nil); err == nil || d.state().Phase == "done" {
+				t.Fatal("reported success without the host's save confirmation")
+			}
+		})
 	}
 }

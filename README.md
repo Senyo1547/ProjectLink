@@ -1,13 +1,15 @@
-# ProjectLink 2.1.0
+# ProjectLink 2.1.1
 
 两台 Windows 电脑之间的临时项目协作。项目所有者选择文件，开发者拿到独立副本，修改后回传到新文件夹。双方使用自己的工具和账号，ProjectLink 不要求任何 ChatGPT 凭据。
 
 | 使用者 | Windows 10 / 11 x64 下载 |
 | --- | --- |
-| 共享端 · 持有原项目 | [ProjectLink-Host.zip](https://github.com/Senyo1547/ProjectLink/releases/download/v2.1.0/ProjectLink-Host.zip) |
-| 开发端 · 编辑项目 | [ProjectLink-Dev.zip](https://github.com/Senyo1547/ProjectLink/releases/download/v2.1.0/ProjectLink-Dev.zip) |
+| 共享端 · 持有原项目 | [ProjectLink-Host.zip](https://github.com/Senyo1547/ProjectLink/releases/download/v2.1.1/ProjectLink-Host.zip) |
+| 开发端 · 编辑项目 | [ProjectLink-Dev.zip](https://github.com/Senyo1547/ProjectLink/releases/download/v2.1.1/ProjectLink-Dev.zip) |
 
-使用 WireGuard 时两端均需 v2.1.0。请先核对 [SHA-256](SHA256.txt)。完整解压，双击对应 EXE。需要 WebView2 Runtime。首次建议先做本机演练。
+建议两端都更新到 v2.1.1。请先核对 [SHA-256](SHA256.txt)。完整解压，双击对应 EXE。需要 WebView2 Runtime。首次建议先做本机演练。
+
+**旧版回传提示“无效操作”时**，请先保留开发端的工作副本。更新开发端后重新配对，把改动合并到新工作副本，再预览回传。只更新共享端无法修复旧开发端的按钮。
 
 ## 第一次试用
 
@@ -15,7 +17,8 @@
 2. Host 点击 **选择项目 → 用示例项目试试**，检查文件，点 **生成邀请**。邀请码会自动复制。
 3. Dev 点击 **输入邀请码 → 从剪贴板粘贴 → 开始连接**。由开发者报出短码，Host 核对一致后点 **一致，发送所选文件**。
 4. Dev 点 **打开目录**，在里面的 project 下修改 demo.py。也可以用 **复制路径** 和 **复制 Codex 提示词**，在自己的 Codex 中工作。
-5. Dev 点击 **预览与回传 → 回传副本 → 确认**。Host 在新目录查看 Changes.txt 和修改后的 project，审阅后再合并。
+5. Dev 点击 **预览与回传**。首次预览默认全选，按需取消勾选。刷新或返回后重新预览会保留仍存在的已选路径，新增文件需手动勾选。核对数量后点 **回传副本 → 确认**。
+6. Host 保存到新目录并回复成功后，Dev 显示 **回传已完成**。Host 查看 Changes.txt 和修改后的 project，审阅后再合并。未回传的文件可能显示为缺失，请保留原件。再次协作需生成新邀请。
 
 ## 两台电脑 · WireGuard
 

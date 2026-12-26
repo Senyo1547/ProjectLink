@@ -1,9 +1,10 @@
 {
   "name": "projectlink-ui",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.1.1",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --test return.test.cjs"
   },
   "dependencies": {
     "esbuild": "^0.28.2",
@@ -12,6 +13,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "jsdom": "27.4.0",
     "prettier": "^3.10.3"
   }
 }

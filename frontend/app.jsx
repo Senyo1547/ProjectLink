@@ -35,6 +35,7 @@ import {
 import { Mark, Art, Orbit } from "./art";
 import "./style.css";
 const api = window.go.main.App;
+const returnAction = "return";
 const size = (n) =>
   n < 1024
     ? n + " B"
@@ -110,7 +111,8 @@ function App() {
     [err, E] = use(""),
     [tip, T] = use(""),
     [list, L] = use(null),
-    [sel, F] = use([]),
+    [selection, F] = use(null),
+    sel = selection ?? [],
     [find, Q] = use(""),
     [img, I] = use("pl-demo"),
     [test, P] = use(false),
@@ -220,14 +222,21 @@ function App() {
       P(false);
       V("");
       L(null);
-      F([]);
+      F(null);
       Q("");
       await net();
     });
   const showList = (l) => {
     if (l?.Entries) {
       L(l);
-      F(l.Entries.map((x) => x.Name));
+      // Only the first Dev preview in a session starts with all files selected.
+      const names = l.Entries.map((x) => x.Name);
+      const available = new Set(names);
+      F((previous) =>
+        host || previous === null
+          ? names
+          : previous.filter((name) => available.has(name)),
+      );
       Q("");
     }
   };
@@ -242,7 +251,7 @@ function App() {
     run("提交", async () => {
       M("");
       await api.Action(kind, sel);
-      if (kind !== "return") L(null);
+      if (kind !== returnAction) L(null);
     });
   const btn = (text, fn, Icon, kind = "", disabled = false, end = false) => (
     <Button
@@ -593,7 +602,13 @@ function App() {
                   "primary",
                   !sel.length || (test && !img.trim()),
                 )
-              : btn("回传副本", () => M("send"), Send, "primary", !sel.length)}
+              : btn(
+                  "回传副本",
+                  () => M(returnAction),
+                  Send,
+                  "primary",
+                  !sel.length,
+                )}
           </div>
         </div>
       </>
@@ -906,7 +921,7 @@ function App() {
       "断开本次连接？",
       "未回传的工作会留在本机。对方已收到的副本仍会保留。",
     ],
-    send: [
+    [returnAction]: [
       "确认回传副本？",
       "将发送 " + sel.length + " 个文件并结束本次连接。请确认没有敏感内容。",
     ],
@@ -939,7 +954,7 @@ function App() {
         <div className="space" />
         <Orbit />
         <button className="version" onClick={() => link("repo")}>
-          v2.1.0　·　Windows x64 <ArrowUpRight />
+          v2.1.1　·　Windows x64 <ArrowUpRight />
         </button>
       </aside>
       <main>
