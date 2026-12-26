@@ -1,0 +1,6 @@
+Go 1.27.5, Windows x64. In the extracted source folder on Windows PowerShell:
+go mod verify
+go test -v .
+go build -buildvcs=false -trimpath -ldflags="-s -w -X main.role=Host" -o ProjectLink-Host.exe .
+go build -buildvcs=false -trimpath -ldflags="-s -w -X main.role=Dev" -o ProjectLink-Dev.exe .
+Optional TestRunner requires Python with pytest, set PL_PYTEST=1. Windows TestBoundary requires symlink privilege.

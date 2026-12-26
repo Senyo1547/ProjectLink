@@ -1,0 +1,5 @@
+*.exe
+*.zip
+.env
+.venv/
+__pycache__/

@@ -1,0 +1,20 @@
+=== RUN   TestBoundary
+--- PASS: TestBoundary (0.00s)
+=== RUN   TestSSH
+=== RUN   TestSSH/valid
+=== RUN   TestSSH/client-key
+=== RUN   TestSSH/server-key
+=== RUN   TestSSH/shell
+--- PASS: TestSSH (0.22s)
+    --- PASS: TestSSH/valid (0.21s)
+    --- PASS: TestSSH/client-key (0.00s)
+    --- PASS: TestSSH/server-key (0.00s)
+    --- PASS: TestSSH/shell (0.00s)
+=== RUN   TestRunner
+--- PASS: TestRunner (0.43s)
+=== RUN   TestSelf
+通过  目录筛选、硬链接、越界路径、中文文件名
+通过  本机 SSH 双向认证、收发测试。未测试公网、Tailscale 或 Docker。
+--- PASS: TestSelf (0.01s)
+PASS
+ok  	projectlink	0.668s
