@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"syscall"
 )
 
@@ -18,3 +19,4 @@ func checkRoot(dir string) error {
 	}
 	return nil
 }
+func hidden(c *exec.Cmd) *exec.Cmd { return c }

@@ -1,6 +1,21 @@
-Go 1.27.5, Windows x64. In the extracted source folder on Windows PowerShell:
+﻿ProjectLink 2.0.0 · Windows amd64
+Use Go 1.27.5, Node.js 24 + npm, Inkscape and go-winres v0.3.3.
+From the source directory in PowerShell, with tools and GOPATH/bin on PATH:
+
+go mod download
 go mod verify
-go test -v .
-go build -buildvcs=false -trimpath -ldflags="-s -w -X main.role=Host" -o ProjectLink-Host.exe .
-go build -buildvcs=false -trimpath -ldflags="-s -w -X main.role=Dev" -o ProjectLink-Dev.exe .
-Optional TestRunner requires Python with pytest, set PL_PYTEST=1. Windows TestBoundary requires symlink privilege.
+go install github.com/tc-hib/go-winres@v0.3.3
+npm --prefix frontend ci
+npm --prefix frontend run build
+inkscape logo.svg --export-filename=icon.png --export-width=256
+go-winres simply --icon icon.png --arch amd64 --manifest gui --product-name ProjectLink --file-description ProjectLink --product-version 2.0.0 --file-version 2.0.0
+$env:GOOS="windows"
+$env:GOARCH="amd64"
+$env:CGO_ENABLED="0"
+foreach ($role in "Host","Dev") {
+    go build -buildvcs=false -trimpath -tags "desktop production" -ldflags "-H windowsgui -s -w -X main.role=$role" -o "ProjectLink-$role.exe" .
+}
+
+Both roles embed frontend/dist. Distribute each executable alongside Demo/, Demo.Dockerfile, README.txt and LICENSES.txt.
+Tests on Linux: PL_PYTEST=1 go test -race -count=1 -v . (requires Python with pytest, loopback port 42327 free).
+On Windows run tests after building the frontend, with symlink creation enabled. Windows GUI runtime requires WebView2.

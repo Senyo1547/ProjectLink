@@ -1,5 +1,9 @@
 *.exe
 *.zip
+*.syso
 .env
 .venv/
 __pycache__/
+frontend/node_modules/
+frontend/dist/
+build/bin/

@@ -1,0 +1,7 @@
+{
+  "name":"ProjectLink",
+  "outputfilename":"ProjectLink",
+  "frontend:install":"npm ci",
+  "frontend:build":"npm run build",
+  "author":{"name":"ProjectLink"}
+}

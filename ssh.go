@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
@@ -139,24 +138,4 @@ func recv(r io.Reader) (Msg, error) {
 		}
 	}
 	return m, nil
-}
-func listen(ip string, p Peer, k ssh.Signer) (net.Conn, ssh.Channel) {
-	l, e := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP(ip), Port: 42327})
-	must(e)
-	defer l.Close()
-	l.SetDeadline(time.Now().Add(15 * time.Minute))
-	share(ip, k)
-	fmt.Println("等待配对，15 分钟内有效。只接收来自", p.IP, "的指定公钥。")
-	for {
-		c, e := l.AcceptTCP()
-		must(e)
-		if c.RemoteAddr().(*net.TCPAddr).IP.String() == p.IP {
-			ch, e := server(c, k, p)
-			if e == nil {
-				return c, ch
-			}
-			fmt.Println("配对失败，请核对双方配对码")
-		}
-		c.Close()
-	}
 }

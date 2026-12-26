@@ -1,311 +1,586 @@
 package main
 
 import (
-	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"fmt"
-	"golang.org/x/crypto/ssh"
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
-	"unicode"
+
+	"golang.org/x/crypto/ssh"
 )
 
 var role = "Host"
-var in = bufio.NewReader(os.Stdin)
 
 func must(e error) {
 	if e != nil {
 		panic(e)
 	}
 }
-func ask(s string) string {
-	fmt.Print(s + "  > ")
-	v, e := in.ReadString('\n')
-	if e != nil {
-		os.Exit(0)
+
+type Entry struct {
+	Name string
+	Size int
+}
+type List struct {
+	Path    string
+	Entries []Entry
+	Skipped int
+	Diff    string
+}
+type State struct {
+	Role, Phase, IP, Peer, Invite, Check, Error, Path, Changes, Log string
+	Count, Size, Tests                                              int
+	Deadline                                                        int64
+	Testing, Auto                                                   bool
+}
+
+// Session owns the temporary keys, approved snapshot and a single SSH connection.
+type Session struct {
+	mu                sync.Mutex
+	v                 State
+	ctx               context.Context
+	cancel            context.CancelFunc
+	listener          *net.TCPListener
+	conn              net.Conn
+	approve           chan struct{}
+	commands          chan command
+	original, preview Files
+}
+type command struct {
+	kind  string
+	files Files
+}
+
+func newSession(r string) *Session {
+	ctx, c := context.WithCancel(context.Background())
+	return &Session{v: State{Role: r, Phase: "idle"}, ctx: ctx, cancel: c, approve: make(chan struct{}, 1), commands: make(chan command, 1)}
+}
+func (s *Session) state() State { s.mu.Lock(); defer s.mu.Unlock(); return s.v }
+func (s *Session) edit(f func(*State)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() == nil {
+		f(&s.v)
 	}
-	return strings.TrimSpace(v)
 }
-func confirm(s string) {
-	if ask(s+"  输入 YES 确认，其他输入退出") != "YES" {
-		panic("操作已取消")
+func (s *Session) stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel()
+	if s.listener != nil {
+		s.listener.Close()
 	}
-}
-func sys(p string) string { return filepath.Join(os.Getenv("SystemRoot"), "System32", p) }
-func ps(script string) (string, error) {
-	b, e := exec.Command(sys(`WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-STA", "-Command", "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+script).Output()
-	return strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff")), e
-}
-func pick() string {
-	p, e := ps(`Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.FolderBrowserDialog;$d.Description='ProjectLink - Select project folder';$d.ShowNewFolderButton=$false;if($d.ShowDialog() -eq 'OK'){[Console]::Write($d.SelectedPath)}`)
-	if e != nil {
-		p = strings.Trim(ask("请输入本机项目文件夹绝对路径"), "\"")
+	if s.conn != nil {
+		s.conn.Close()
 	}
-	if p == "" {
-		panic("已取消")
-	}
-	return filepath.Clean(p)
+	s.original = nil
+	s.preview = nil
 }
-func share(ip string, k ssh.Signer) {
-	s := code(ip, k)
-	c := exec.Command(sys("clip.exe"))
-	c.Stdin = strings.NewReader(s)
-	fmt.Println("\n请私聊发给对方下面一整行配对码（仅含地址和临时公钥）\n" + s)
-	if c.Run() == nil {
-		fmt.Println("已复制至剪贴板。")
-	}
+func (s *Session) fail(err error) {
+	s.edit(func(v *State) {
+		v.Phase = "failed"
+		v.Invite = ""
+		v.Error = err.Error()
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			v.Error = "对方已断开。请双方重新配对，已保存的副本仍在本机。"
+		}
+	})
+	s.stop()
 }
-func obtain() Peer {
-	p, e := parse(ask("粘贴对方本次发来的 PL1 配对码，按回车"))
-	must(e)
-	return p
-}
-func localIP() string {
-	bin := filepath.Join(os.Getenv("ProgramFiles"), "Tailscale", "tailscale.exe")
-	if _, e := os.Stat(bin); e != nil {
-		fmt.Println("需要安装 Tailscale 并用各自账号登录。安装后重新打开本工具。")
-		if ask("输入 Y 用 Windows 软件包管理器安装 Tailscale，其他输入打开官方下载页") == "Y" {
-			installer := exec.Command("winget.exe", "install", "--id", "Tailscale.Tailscale", "--exact", "--source", "winget")
-			installer.Stdin = os.Stdin
-			installer.Stdout = os.Stdout
-			installer.Stderr = os.Stderr
-			if installer.Run() == nil {
-				fmt.Println("请登录 Tailscale 后重新打开本工具。")
-				os.Exit(0)
+func (s *Session) launch(run func() error) {
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				s.fail(fmt.Errorf("任务中断：%v", p))
 			}
+		}()
+		if e := run(); e != nil {
+			s.fail(e)
+		} else {
+			s.stop()
 		}
-		{
-			exec.Command(sys("rundll32.exe"), "url.dll,FileProtocolHandler", "https://tailscale.com/download/windows").Start()
-		}
-		panic("未检测到默认路径中的 Tailscale")
-	}
-	b, e := exec.Command(bin, "ip", "-4").Output()
-	ip := strings.TrimSpace(string(b))
-	if e != nil || !valid(ip) {
-		panic("请打开 Tailscale，确认已登录并连接，再重试")
-	}
-	fmt.Println("本机 Tailscale 地址", ip)
-	return ip
+	}()
 }
-func folder(label string) string {
+func (s *Session) bind(c net.Conn) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		c.Close()
+		return context.Canceled
+	}
+	s.conn = c
+	return nil
+}
+func folder(label string, f Files, notes, filename string) (string, error) {
 	d, e := os.UserHomeDir()
-	must(e)
-	base := filepath.Join(d, "ProjectLink")
-	must(os.MkdirAll(base, 0700))
-	must(checkRoot(base))
-	p, e := os.MkdirTemp(base, label+"-")
-	must(e)
-	return p
-}
-func open(p string) { exec.Command(filepath.Join(os.Getenv("SystemRoot"), "explorer.exe"), p).Start() }
-func preview(f Files, skip int, label string) {
-	var total int
-	var sb strings.Builder
-	for _, p := range paths(f) {
-		total += len(f[p])
-		fmt.Fprintf(&sb, "%8d   %s\r\n", len(f[p]), p)
-	}
-	fmt.Printf("%s  %d 个文件，%.2f MiB，跳过 %d 个文件或目录。\n", label, len(f), float64(total)/1048576, skip)
-	if len(f) < 16 {
-		fmt.Print(sb.String())
-	} else {
-		view(sb.String())
-	}
-}
-func view(s string) {
-	p, e := os.CreateTemp("", "PL-preview-*.txt")
-	must(e)
-	defer os.Remove(p.Name())
-	_, e = p.WriteString("\ufeff" + s)
-	must(e)
-	must(p.Close())
-	fmt.Println("请核对清单，关闭记事本后继续。")
-	if e = exec.Command(sys("notepad.exe"), p.Name()).Run(); e != nil {
-		fmt.Println(s)
-	}
-}
-func clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' || (!unicode.IsControl(r) && !unicode.Is(unicode.Cf, r)) {
-			return r
-		}
-		return -1
-	}, s)
-}
-func host(ip string) {
-	fmt.Println("共享端  1/3   请在弹窗中选择项目目录。建议使用去敏后的副本。")
-	dir := pick()
-	if home, err := os.UserHomeDir(); err == nil && strings.EqualFold(dir, home) {
-		panic("不能共享整个用户目录，请选择具体项目")
-	}
-	files, n, e := scan(dir)
-	must(e)
-	preview(files, n, dir)
-	fmt.Println("此清单中的文件会复制到对方电脑，可能用于 AI 分析。请检查源码、表格和笔记本中的敏感内容。")
-	confirm("同意共享以上清单")
-	fmt.Println("2/3   默认只收发文件。可选功能会在本机 Docker 中运行对方的 Python 代码（最多 20 次）。")
-	image := ""
-	if v := ask("直接回车跳过测试，或输入已安装且可信的 pytest 镜像名称"); v != "" {
-		image, e = imageID(v)
-		must(e)
-		confirm("允许在无宿主挂载、无外网的容器中执行测试并回传日志")
-	}
-	fmt.Println("3/3   请先在 Tailscale 中将此电脑共享给对方，并核实配对码来源。")
-	fmt.Println("设备共享可能开放其他服务，请仅允许对方访问 TCP 42327，结束后撤销共享。")
-	if ask("输入 Y 打开 Tailscale 设备管理页，已配置请回车") == "Y" {
-		exec.Command(sys("rundll32.exe"), "url.dll,FileProtocolHandler", "https://login.tailscale.com/admin/machines").Start()
-	}
-	peer := obtain()
-	fmt.Println("对方地址", peer.IP)
-	k := key()
-	raw, ch := listen(ip, peer, k)
-	defer raw.Close()
-	raw.SetDeadline(time.Now().Add(12 * time.Hour))
-	fmt.Println("已连接。关闭窗口立即停止收发。有效期最长 12 小时。")
-	must(send(ch, Msg{Op: "start", Data: files, Test: image != ""}))
-	for count := 0; ; {
-		m, e := recv(ch)
-		must(e)
-		if m.Data == nil {
-			panic("缺少文件")
-		}
-		switch m.Op {
-		case "test":
-			if image == "" || count >= 20 {
-				panic("测试未启用或次数已满")
-			}
-			count++
-			fmt.Println(time.Now().Format("15:04"), "容器测试", count)
-			must(send(ch, Msg{Op: "log", Text: testRun(image, m.Data)}))
-		case "return":
-			out := folder("Review")
-			target := filepath.Join(out, "project")
-			must(os.Mkdir(target, 0700))
-			must(save(target, m.Data))
-			report := diff(files, m.Data)
-			must(os.WriteFile(filepath.Join(out, "Changes.txt"), []byte("\ufeff"+report), 0600))
-			fmt.Println("已收到副本，原项目未改动。请审阅后再运行或合并。\n" + out)
-			open(out)
-			must(send(ch, Msg{Op: "ok"}))
-			raw.SetReadDeadline(time.Now().Add(5 * time.Second))
-			recv(ch)
-			return
-		default:
-			panic("未知操作，拒绝执行")
-		}
-	}
-}
-func dev(ip string) {
-	fmt.Println("开发端  1/2   让对方通过 Tailscale 共享设备。此窗口请保持打开。")
-	k := key()
-	share(ip, k)
-	p := obtain()
-	dial := net.Dialer{Timeout: 15 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
-	raw, e := dial.Dial("tcp4", net.JoinHostPort(p.IP, port))
 	if e != nil {
-		panic(fmt.Sprintf("无法连接，请检查设备共享、两端在线状态和共享端防火墙。%v", e))
+		return "", e
 	}
-	defer raw.Close()
-	ch, e := client(raw, k, p)
-	must(e)
-	raw.SetDeadline(time.Now().Add(12 * time.Hour))
-	m, e := recv(ch)
-	must(e)
-	if m.Op != "start" || m.Data == nil {
-		panic("无效的项目")
+	base := filepath.Join(d, "ProjectLink")
+	if e = os.MkdirAll(base, 0700); e != nil {
+		return "", e
 	}
-	preview(m.Data, 0, "即将接收")
-	out := folder("Work")
-	dir := filepath.Join(out, "project")
-	must(os.Mkdir(dir, 0700))
-	must(save(dir, m.Data))
-	fmt.Println("2/2   请在本机 Codex 中打开以下文件夹，先审阅再信任项目。\n" + dir)
-	guide := "请先阅读 TASK.md（如有），检查项目文件。仅修改当前项目内文本，保护已有工作。不要读取本机其他文件或密钥，不要自动执行项目脚本、安装依赖或推送。交付时列出修改、测试结果和未验证项。"
-	if m.Test {
-		guide += " 可触发远端测试：当开发者启用自动测试后，在项目根目录创建空文件 PROJECTLINK-TEST。等待新生成的 PROJECTLINK-RESULT.txt 后再读取结果。测试只在对方的临时容器中运行，每次都会发送当前可共享文件。"
+	if e = checkRoot(base); e != nil {
+		return "", e
 	}
-	must(os.WriteFile(filepath.Join(out, "Codex.txt"), []byte("\ufeff"+guide), 0600))
-	open(out)
-	if m.Test && ask("输入 YES 允许 Codex 用标记文件自动提交此目录的文本进行远程测试（最多20次），回车跳过") == "YES" {
-		watch(ch, dir)
+	out, e := os.MkdirTemp(base, label+"-")
+	if e != nil {
+		return "", e
 	}
-	if ask("改完后输入 SEND 回传副本并结束，其他输入断开") != "SEND" {
-		return
+	target := filepath.Join(out, "project")
+	if e = os.Mkdir(target, 0700); e != nil {
+		return "", e
+	}
+	if e = save(target, f); e != nil {
+		return "", e
+	}
+	if e = os.WriteFile(filepath.Join(out, filename), []byte("\ufeff"+notes), 0600); e != nil {
+		return "", e
+	}
+	return target, nil
+}
+func describe(path string, f Files, n int) List {
+	l := List{Path: path, Skipped: n}
+	for _, k := range paths(f) {
+		l.Entries = append(l.Entries, Entry{k, len(f[k])})
+	}
+	return l
+}
+func (s *Session) scanAt(dir string) (List, error) {
+	dir = filepath.Clean(dir)
+	if h, e := os.UserHomeDir(); e == nil && strings.EqualFold(h, dir) {
+		return List{}, errors.New("请选项目子目录，不能共享整个用户目录")
 	}
 	f, n, e := scan(dir)
-	must(e)
-	preview(f, n, "即将回传")
-	fmt.Println(diff(m.Data, f))
-	confirm("发送全部筛选后的项目文件至对方新目录")
-	must(send(ch, Msg{Op: "return", Data: f}))
-	res, e := recv(ch)
-	must(e)
-	if res.Op != "ok" {
-		panic("未确认接收")
+	if e != nil {
+		return List{}, e
 	}
-	send(ch, Msg{Op: "ack"})
-	fmt.Println("共享端已确认保存。")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.v.Role == "Host" && s.v.Phase != "idle" || s.v.Role == "Dev" && (s.v.Phase != "work" || dir != s.v.Path || s.v.Auto) {
+		return List{}, errors.New("当前状态不允许扫描")
+	}
+	s.preview = f
+	l := describe(dir, f, n)
+	if s.v.Role == "Dev" {
+		l.Diff = diff(s.original, f)
+	}
+	return l, nil
 }
-func watch(ch io.ReadWriter, dir string) {
-	fmt.Println("自动测试已启用。输入任意内容并回车退出测试等待，随后可回传。")
-	done := make(chan bool)
-	go func() { in.ReadString('\n'); close(done) }()
-	r, e := os.OpenRoot(dir)
-	must(e)
-	defer r.Close()
-	for i := 0; i < 20; {
-		select {
-		case <-done:
-			return
-		case <-time.After(time.Second):
+
+// Caller holds s.mu. Select only bytes from the exact snapshot shown in the UI.
+func (s *Session) choose(names []string) (Files, error) {
+	out := Files{}
+	for _, p := range names {
+		b, ok := s.preview[p]
+		if !ok {
+			return nil, errors.New("清单已变化，请重新扫描")
 		}
-		st, e := r.Lstat("PROJECTLINK-TEST")
-		if e != nil || !st.Mode().IsRegular() || badLink(st) {
+		out[p] = b
+	}
+	return out, validate(out)
+}
+func volume(v *State, f Files) {
+	v.Count = len(f)
+	v.Size = 0
+	for _, b := range f {
+		v.Size += len(b)
+	}
+}
+func isLocal(ip string) bool { return ip == "127.0.0.1" }
+func makeInvite(ip string, k ssh.Signer, nonce string) string {
+	return "PL2/" + ip + "/" + base64.RawURLEncoding.EncodeToString(k.PublicKey().Marshal()) + "/" + nonce
+}
+func parseInvite(value string) (Peer, string, error) {
+	x := strings.Split(strings.TrimSpace(value), "/")
+	bad := errors.New("请粘贴完整的 PL2 邀请码，双方需使用图形版")
+	if len(x) != 4 || x[0] != "PL2" || len(value) > 240 || (!valid(x[1]) && !isLocal(x[1])) {
+		return Peer{}, "", bad
+	}
+	b, e := base64.RawURLEncoding.DecodeString(x[2])
+	if e != nil {
+		return Peer{}, "", bad
+	}
+	k, e := ssh.ParsePublicKey(b)
+	if e != nil || k.Type() != ssh.KeyAlgoED25519 {
+		return Peer{}, "", bad
+	}
+	n, e := hex.DecodeString(x[3])
+	if e != nil || len(n) != 16 {
+		return Peer{}, "", bad
+	}
+	return Peer{x[1], k}, x[3], nil
+}
+func shortID(c ssh.Conn) string {
+	b := c.SessionID()
+	return strings.ToUpper(fmt.Sprintf("%x %x", b[:2], b[2:4]))
+}
+
+const chName = "projectlink-v2"
+
+func (s *Session) host(ip string, names []string, img string) (string, error) {
+	if !valid(ip) && !isLocal(ip) {
+		return "", errors.New("网络地址不可用")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.v.Role != "Host" || s.v.Phase != "idle" || s.ctx.Err() != nil {
+		return "", errors.New("请先结束之前的会话")
+	}
+	f, e := s.choose(names)
+	if e != nil {
+		return "", e
+	}
+	k := key()
+	nonce := hex.EncodeToString(randBytes(16))
+	l, e := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP(ip), Port: 42327})
+	if e != nil {
+		return "", fmt.Errorf("无法监听 TCP 42327，请检查网络或关闭其他共享端：%w", e)
+	}
+	end := time.Now().Add(15 * time.Minute)
+	l.SetDeadline(end)
+	s.listener = l
+	s.v.Phase = "waiting"
+	s.v.IP = ip
+	s.v.Deadline = end.Unix()
+	s.v.Invite = makeInvite(ip, k, nonce)
+	s.v.Testing = img != ""
+	volume(&s.v, f)
+	s.preview = nil
+	s.launch(func() error { return s.serve(l, k, nonce, f, img) })
+	return s.v.Invite, nil
+}
+func randBytes(n int) []byte {
+	b := make([]byte, n)
+	_, e := rand.Read(b)
+	must(e)
+	return b
+}
+
+// The invitation nonce gates the handshake. File transfer also requires host approval
+// after comparing the out-of-band check value derived from the SSH session ID.
+func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files, img string) error {
+	cfg := &ssh.ServerConfig{MaxAuthTries: 2, PublicKeyCallback: func(m ssh.ConnMetadata, p ssh.PublicKey) (*ssh.Permissions, error) {
+		if m.User() != nonce || p.Type() != ssh.KeyAlgoED25519 {
+			return nil, errors.New("未通过邀请验证")
+		}
+		return nil, nil
+	}}
+	cfg.AddHostKey(k)
+	for {
+		raw, e := l.AcceptTCP()
+		if e != nil {
+			return errors.New("邀请已失效，请重新生成邀请")
+		}
+		addr := raw.RemoteAddr().(*net.TCPAddr).IP.String()
+		if isLocal(addr) != isLocal(s.state().IP) || (!isLocal(addr) && !valid(addr)) {
+			raw.Close()
 			continue
 		}
-		must(r.Remove("PROJECTLINK-TEST"))
-		r.Remove("PROJECTLINK-RESULT.txt")
-		f, _, e := scan(dir)
-		must(e)
-		i++
-		fmt.Println("已提交容器测试", i)
-		must(send(ch, Msg{Op: "test", Data: f}))
-		m, e := recv(ch)
-		must(e)
-		if m.Op != "log" {
-			panic("未知返回")
+		if e = s.bind(raw); e != nil {
+			return e
 		}
-		h, e := r.OpenFile("PROJECTLINK-RESULT.txt", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		must(e)
-		_, e = h.WriteString(clean(m.Text))
-		h.Close()
-		must(e)
-		fmt.Println("已写入 PROJECTLINK-RESULT.txt")
+		raw.SetDeadline(time.Now().Add(12 * time.Second))
+		c, chans, req, e := ssh.NewServerConn(raw, cfg)
+		if e != nil {
+			raw.Close()
+			continue
+		}
+		go ssh.DiscardRequests(req)
+		n, ok := <-chans
+		if !ok || n.ChannelType() != chName {
+			c.Close()
+			continue
+		}
+		ch, rr, e := n.Accept()
+		if e != nil {
+			c.Close()
+			continue
+		}
+		go ssh.DiscardRequests(rr)
+		l.Close()
+		defer raw.Close()
+		end := time.Now().Add(3 * time.Minute)
+		raw.SetDeadline(end)
+		s.edit(func(v *State) {
+			v.Phase = "verify"
+			v.Peer = addr
+			v.Check = shortID(c)
+			v.Invite = ""
+			v.Deadline = end.Unix()
+		})
+		select {
+		case <-s.ctx.Done():
+			return context.Canceled
+		case <-time.After(time.Until(end)):
+			return errors.New("核对超时，请重新配对")
+		case <-s.approve:
+		}
+		end = time.Now().Add(12 * time.Hour)
+		raw.SetDeadline(end)
+		s.edit(func(v *State) { v.Phase = "sending"; v.Deadline = end.Unix() })
+		if e = send(ch, Msg{Op: "start", Data: f, Test: img != ""}); e != nil {
+			return e
+		}
+		s.edit(func(v *State) { v.Phase = "work" })
+		for count := 0; ; {
+			m, e := recv(ch)
+			if e != nil {
+				return e
+			}
+			if len(m.Data) == 0 {
+				return errors.New("缺少文件")
+			}
+			switch m.Op {
+			case "test":
+				if img == "" || count >= 20 {
+					return errors.New("未启用测试或次数已满")
+				}
+				count++
+				s.edit(func(v *State) { v.Phase = "testing"; v.Tests = count })
+				log := testRun(s.ctx, img, m.Data)
+				if e = send(ch, Msg{Op: "log", Text: log}); e != nil {
+					return e
+				}
+				s.edit(func(v *State) { v.Phase = "work"; v.Log = log })
+			case "return":
+				report := diff(f, m.Data)
+				dir, e := folder("Review", m.Data, report, "Changes.txt")
+				if e != nil {
+					return e
+				}
+				s.edit(func(v *State) { v.Path = dir; v.Changes = report; v.Phase = "done"; volume(v, m.Data) })
+				if send(ch, Msg{Op: "ok"}) == nil {
+					raw.SetReadDeadline(time.Now().Add(5 * time.Second))
+					recv(ch)
+				}
+				return nil
+			default:
+				return errors.New("未授权的请求")
+			}
+		}
 	}
-	fmt.Println("已达测试上限，按回车继续")
-	<-done
 }
-func main() {
-	defer func() {
-		if v := recover(); v != nil {
-			fmt.Println("\n已停止：", v)
+func (s *Session) connect(ip, invite string) error {
+	p, nonce, e := parseInvite(invite)
+	if e != nil {
+		return e
+	}
+	if isLocal(p.IP) != isLocal(ip) || !valid(ip) && !isLocal(ip) {
+		return errors.New("两端连接模式不同，请双方选择相同模式")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.v.Phase != "idle" || s.v.Role != "Dev" || s.ctx.Err() != nil {
+		return errors.New("请先结束之前的会话")
+	}
+	s.v.Phase = "connecting"
+	s.v.IP = ip
+	s.v.Peer = p.IP
+	s.launch(func() error {
+		dial := net.Dialer{Timeout: 12 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
+		raw, e := dial.DialContext(s.ctx, "tcp4", net.JoinHostPort(p.IP, port))
+		if e != nil {
+			return errors.New("未连到共享端。请核对邀请码、Tailscale 设备共享和 TCP 42327 防火墙规则。")
 		}
-		ask("按回车关闭窗口")
-	}()
-	fmt.Println("ProjectLink 1.0   |   临时 SSH 项目协作   |   仅与可信联系人配对")
-	fmt.Println("当前角色：", role, "（Host 共享端，Dev 开发端）")
-	if ask("回车开始，输入 T 可先做本机自检") == "T" {
-		selfTest()
-		return
+		if e = s.bind(raw); e != nil {
+			return e
+		}
+		defer raw.Close()
+		raw.SetDeadline(time.Now().Add(12 * time.Second))
+		cfg := &ssh.ClientConfig{User: nonce, Auth: []ssh.AuthMethod{ssh.PublicKeys(key())}, HostKeyCallback: ssh.FixedHostKey(p.Key)}
+		c, channels, r, e := ssh.NewClientConn(raw, raw.RemoteAddr().String(), cfg)
+		if e != nil {
+			return errors.New("SSH 身份核对失败，请使用最新邀请码")
+		}
+		cl := ssh.NewClient(c, channels, r)
+		ch, req, e := cl.OpenChannel(chName, nil)
+		if e != nil {
+			return e
+		}
+		go ssh.DiscardRequests(req)
+		end := time.Now().Add(3 * time.Minute)
+		raw.SetDeadline(end.Add(time.Minute))
+		s.edit(func(v *State) { v.Phase = "verify"; v.Check = shortID(c); v.Deadline = end.Unix() })
+		m, e := recv(ch)
+		if e != nil {
+			return e
+		}
+		if m.Op != "start" || len(m.Data) == 0 {
+			return errors.New("未收到有效快照")
+		}
+		end = time.Now().Add(12 * time.Hour)
+		raw.SetDeadline(end)
+		dir, e := folder("Work", m.Data, guide, "Codex.txt")
+		if e != nil {
+			return e
+		}
+		s.mu.Lock()
+		s.original = m.Data
+		s.mu.Unlock()
+		s.edit(func(v *State) {
+			v.Phase = "work"
+			v.Path = dir
+			v.Testing = m.Test
+			v.Deadline = end.Unix()
+			volume(v, m.Data)
+		})
+		gone := make(chan struct{})
+		go func() { cl.Wait(); close(gone) }()
+		return s.work(ch, dir, gone)
+	})
+	return nil
+}
+
+const guide = "请阅读 TASK.md（如有），先审查收到的项目，仅处理当前项目内已确认的任务。不要读取其他目录、密钥或自动运行未审阅脚本。完成后列出改动、实际测试与未验证项。"
+
+func (s *Session) work(ch io.ReadWriter, dir string, gone <-chan struct{}) error {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		var cmd command
+		select {
+		case <-gone:
+			return io.EOF
+		case <-s.ctx.Done():
+			return context.Canceled
+		case cmd = <-s.commands:
+		case <-tick.C:
+			v := s.state()
+			if !v.Auto || v.Phase != "work" || v.Tests >= 20 {
+				continue
+			}
+			r, e := os.OpenRoot(dir)
+			if e != nil {
+				return e
+			}
+			st, e := r.Lstat("PROJECTLINK-TEST")
+			if e != nil || !st.Mode().IsRegular() || badLink(st) {
+				r.Close()
+				continue
+			}
+			e = r.Remove("PROJECTLINK-TEST")
+			r.Close()
+			if e != nil {
+				return e
+			}
+			files, _, e := scan(dir)
+			if e != nil {
+				return e
+			}
+			s.mu.Lock()
+			if !s.v.Auto || s.v.Phase != "work" {
+				s.mu.Unlock()
+				continue
+			}
+			s.v.Phase = "testing"
+			s.mu.Unlock()
+			cmd = command{"test", files}
+		}
+		if e := send(ch, Msg{Op: cmd.kind, Data: cmd.files}); e != nil {
+			return e
+		}
+		res, e := recv(ch)
+		if e != nil {
+			return e
+		}
+		if cmd.kind == "return" {
+			if res.Op != "ok" {
+				return errors.New("对方未确认保存")
+			}
+			send(ch, Msg{Op: "ack"})
+			s.edit(func(v *State) { v.Phase = "done"; v.Changes = diff(s.original, cmd.files); volume(v, cmd.files) })
+			return nil
+		}
+		if res.Op != "log" || len(res.Text) > 256000 {
+			return errors.New("测试返回无效")
+		}
+		if s.state().Auto {
+			if e = writeLog(dir, res.Text); e != nil {
+				return e
+			}
+		}
+		s.edit(func(v *State) {
+			v.Tests++
+			v.Log = res.Text
+			v.Phase = "work"
+			if v.Tests >= 20 {
+				v.Auto = false
+			}
+		})
 	}
-	ip := localIP()
-	if role == "Host" {
-		host(ip)
-	} else {
-		dev(ip)
+}
+func writeLog(dir, log string) error {
+	r, e := os.OpenRoot(dir)
+	if e != nil {
+		return e
 	}
+	defer r.Close()
+	n := "PROJECTLINK-RESULT.txt"
+	if i, e := r.Lstat(n); e == nil {
+		if !i.Mode().IsRegular() || badLink(i) {
+			return errors.New("日志路径冲突")
+		}
+		if e = r.Remove(n); e != nil {
+			return e
+		}
+	}
+	h, e := r.OpenFile(n, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	defer h.Close()
+	_, e = h.WriteString(log)
+	return e
+}
+func (s *Session) action(kind string, names []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := &s.v
+	if s.ctx.Err() != nil {
+		return errors.New("本次连接已结束")
+	}
+	if v.Role == "Host" && v.Phase == "verify" && kind == "approve" {
+		v.Phase = "sending"
+		s.approve <- struct{}{}
+		return nil
+	}
+	if v.Role != "Dev" || v.Phase != "work" {
+		return errors.New("请等待当前操作完成")
+	}
+	if kind == "auto" && v.Testing && v.Tests < 20 {
+		v.Auto = !v.Auto
+		s.preview = nil
+		return nil
+	}
+	if v.Auto {
+		return errors.New("请先关闭自动测试")
+	}
+	f, e := s.choose(names)
+	if e != nil {
+		return e
+	}
+	switch kind {
+	case "return":
+		v.Phase = "sending"
+	case "test":
+		if !v.Testing || v.Tests >= 20 {
+			return errors.New("测试不可用")
+		}
+		v.Phase = "testing"
+	default:
+		return errors.New("无效操作")
+	}
+	s.commands <- command{kind, f}
+	s.preview = nil
+	return nil
 }
