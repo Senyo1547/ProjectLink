@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"golang.org/x/crypto/ssh"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -19,8 +22,20 @@ func TestBoundary(t *testing.T) {
 	os.Mkdir(root, 0700)
 	outside := filepath.Join(d, "note.txt")
 	must(os.WriteFile(outside, []byte("outside"), 0600))
-	must(os.Symlink(outside, filepath.Join(root, "link.txt")))
-	must(os.Symlink(d, filepath.Join(root, "dir")))
+	if err := os.Symlink(outside, filepath.Join(root, "link.txt")); err != nil {
+		if runtime.GOOS != "windows" || !errors.Is(err, syscall.Errno(1314)) {
+			t.Fatal(err)
+		}
+		// A directory junction exercises reparse-point confinement without SeCreateSymbolicLinkPrivilege.
+		cmd := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe"), "/d", "/c", "mklink", "/J", "work\\dir", ".")
+		cmd.Dir = d
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		t.Log("Windows: tested an NTFS junction and hard link, symlink privilege unavailable")
+	} else {
+		must(os.Symlink(d, filepath.Join(root, "dir")))
+	}
 	must(os.Link(outside, filepath.Join(root, "hard.txt")))
 	for _, s := range []string{"数据.py", ".env", "credentials.json", "auth.json", "key.pem", "test.exe", "PROJECTLINK-TEST", "token.json"} {
 		must(os.WriteFile(filepath.Join(root, s), []byte("ok"), 0600))

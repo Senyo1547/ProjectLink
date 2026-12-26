@@ -203,7 +203,7 @@ func makeInvite(ip string, k ssh.Signer, nonce string) string {
 func parseInvite(value string) (Peer, string, error) {
 	x := strings.Split(strings.TrimSpace(value), "/")
 	bad := errors.New("请粘贴完整的 PL2 邀请码，双方需使用图形版")
-	if len(x) != 4 || x[0] != "PL2" || len(value) > 240 || (!valid(x[1]) && !isLocal(x[1])) {
+	if len(x) != 4 || x[0] != "PL2" || len(value) > 240 || (!valid(x[1]) && !isLocal(x[1]) && !private4(x[1])) {
 		return Peer{}, "", bad
 	}
 	b, e := base64.RawURLEncoding.DecodeString(x[2])
@@ -227,9 +227,10 @@ func shortID(c ssh.Conn) string {
 
 const chName = "projectlink-v2"
 
-func (s *Session) host(ip string, names []string, img string) (string, error) {
-	if !valid(ip) && !isLocal(ip) {
-		return "", errors.New("网络地址不可用")
+func (s *Session) host(link transport, names []string, img string) (string, error) {
+	ip := link.ip
+	if err := link.check(); err != nil {
+		return "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -256,7 +257,7 @@ func (s *Session) host(ip string, names []string, img string) (string, error) {
 	s.v.Testing = img != ""
 	volume(&s.v, f)
 	s.preview = nil
-	s.launch(func() error { return s.serve(l, k, nonce, f, img) })
+	s.launch(func() error { return s.serve(l, k, nonce, f, img, link) })
 	return s.v.Invite, nil
 }
 func randBytes(n int) []byte {
@@ -268,7 +269,7 @@ func randBytes(n int) []byte {
 
 // The invitation nonce gates the handshake. File transfer also requires host approval
 // after comparing the out-of-band check value derived from the SSH session ID.
-func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files, img string) error {
+func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files, img string, link transport) error {
 	cfg := &ssh.ServerConfig{MaxAuthTries: 2, PublicKeyCallback: func(m ssh.ConnMetadata, p ssh.PublicKey) (*ssh.Permissions, error) {
 		if m.User() != nonce || p.Type() != ssh.KeyAlgoED25519 {
 			return nil, errors.New("未通过邀请验证")
@@ -282,9 +283,13 @@ func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files,
 			return errors.New("邀请已失效，请重新生成邀请")
 		}
 		addr := raw.RemoteAddr().(*net.TCPAddr).IP.String()
-		if isLocal(addr) != isLocal(s.state().IP) || (!isLocal(addr) && !valid(addr)) {
+		if !link.permits(addr) {
 			raw.Close()
 			continue
+		}
+		if e = link.check(); e != nil {
+			raw.Close()
+			return e
 		}
 		if e = s.bind(raw); e != nil {
 			return e
@@ -324,6 +329,9 @@ func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files,
 		case <-time.After(time.Until(end)):
 			return errors.New("核对超时，请重新配对")
 		case <-s.approve:
+		}
+		if e = link.check(); e != nil {
+			return e
 		}
 		end = time.Now().Add(12 * time.Hour)
 		raw.SetDeadline(end)
@@ -370,13 +378,17 @@ func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files,
 		}
 	}
 }
-func (s *Session) connect(ip, invite string) error {
+func (s *Session) connect(link transport, invite string) error {
+	ip := link.ip
+	if err := link.check(); err != nil {
+		return err
+	}
 	p, nonce, e := parseInvite(invite)
 	if e != nil {
 		return e
 	}
-	if isLocal(p.IP) != isLocal(ip) || !valid(ip) && !isLocal(ip) {
-		return errors.New("两端连接模式不同，请双方选择相同模式")
+	if !link.permits(p.IP) {
+		return errors.New("邀请地址与连接模式或指定的 Host 不匹配")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -387,15 +399,18 @@ func (s *Session) connect(ip, invite string) error {
 	s.v.IP = ip
 	s.v.Peer = p.IP
 	s.launch(func() error {
-		dial := net.Dialer{Timeout: 12 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
+		dial := net.Dialer{Control: link.control, Timeout: 12 * time.Second, LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
 		raw, e := dial.DialContext(s.ctx, "tcp4", net.JoinHostPort(p.IP, port))
 		if e != nil {
-			return errors.New("未连到共享端。请核对邀请码、Tailscale 设备共享和 TCP 42327 防火墙规则。")
+			return errors.New("未连到共享端。请核对邀请码、网络和 TCP 42327 防火墙规则。")
 		}
 		if e = s.bind(raw); e != nil {
 			return e
 		}
 		defer raw.Close()
+		if e = link.check(); e != nil {
+			return e
+		}
 		raw.SetDeadline(time.Now().Add(12 * time.Second))
 		cfg := &ssh.ClientConfig{User: nonce, Auth: []ssh.AuthMethod{ssh.PublicKeys(key())}, HostKeyCallback: ssh.FixedHostKey(p.Key)}
 		c, channels, r, e := ssh.NewClientConn(raw, raw.RemoteAddr().String(), cfg)

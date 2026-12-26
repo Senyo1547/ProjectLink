@@ -1,5 +1,5 @@
-﻿ProjectLink 2.0.0  |  Windows 10 / 11 x64
-共享端 Host 选项目，开发端 Dev 接收副本。两个角色均使用 2.x，无法连接 1.x。
+﻿ProjectLink 2.1.0  |  Windows 10 / 11 x64
+共享端 Host 选项目，开发端 Dev 接收副本。WireGuard 需两端均使用 2.1.0，无法连接 1.x。
 
 准备
 完整解压，双击 ProjectLink-Host.exe 或 ProjectLink-Dev.exe。只需自己的 Windows 普通账户，不用登录别人的 ChatGPT。程序未签名，请核对来源，勿关闭系统安全保护。若缺少 Microsoft Edge WebView2 Runtime，请通过 https://developer.microsoft.com/microsoft-edge/webview2/ 安装 Evergreen Runtime。
@@ -8,8 +8,14 @@
 本机演练
 同一台电脑运行两个不同的 EXE，双方均选择「本机演练」。共享端点「选择项目 → 用示例项目试试」，默认不开启 Docker。按下方步骤配对。示例 demo.py 中加法故意写成了减法，可用它练习修改与回传。
 
-跨设备协作
-1. 两端选择跨设备协作。程序检测 Tailscale，缺失时可点「一键安装」调用 winget。Windows 可能要求管理员批准。请各自登录。若安装或登录未完成，用官方下载页 https://tailscale.com/download/windows 安装至默认目录，从系统托盘登录 Tailscale，点重新检测。
+WireGuard
+1. Dev 选 WireGuard，点「复制部署给 Codex」，私发给 Host 在本机 Codex 粘贴。若未附带 Dev 公钥，请另行交换公钥。默认隧道名下 Dev 仅在复制时尝试读取 %LOCALAPPDATA%\ProjectLink\ProjectLinkWG-public.txt。这里仅存放单独的公钥，绝不能写私钥。Host 也可以从本机复制通用部署步骤。
+2. 双方在官方 WireGuard 内配置专用隧道。本机 Address 和对端 AllowedIPs 各为单个 /32。仅 Dev 设置 Host 公网 UDP Endpoint。公网禁止映射 TCP 42327，不设置 DNS、默认路由或转发。
+3. 激活前限制 Host 防火墙只允许 Dev 经专用隧道访问 Host 隧道 IP 的 TCP 42327，Dev 禁止对端新建入站连接。检查已有宽泛规则。WireGuard 地址限制不能替代防火墙。
+4. 启用后在程序中填本机隧道名称和双方隧道 IP（不含 /32），重新检测。成功仅表示本机接口与路由符合要求。先使用示例项目核对短码和回传。协作后请停用专用隧道，按需撤销规则。
+
+Tailscale
+1. 两端选择 Tailscale。程序检测 Tailscale，缺失时可点「一键安装」调用 winget。Windows 可能要求管理员批准。请各自登录。若安装或登录未完成，用官方下载页 https://tailscale.com/download/windows 安装至默认目录，从系统托盘登录 Tailscale，点重新检测。
 2. 网络已互通可跳过本步。否则 Host 在 https://login.tailscale.com/admin/machines 找到本机，点 Share，发私人邀请给 Dev 并由对方接受。请勿公开分享。Tailscale 设备共享可能开放其他服务，先依照 https://tailscale.com/docs/features/sharing 限制受邀用户只访问本机 TCP 42327，确认没有更宽的允许规则。程序不会替你修改防火墙或 Tailscale 权限。
 3. 连接失败时确认双方选择相同模式，Tailscale 在线，Host 未关闭，防火墙允许来自 Dev 指定 Tailscale 地址、目标为 Host Tailscale 地址的 TCP 42327。不要配置公网映射或关闭防火墙。
 
@@ -19,7 +25,7 @@
 3. Dev 在 %USERPROFILE%\ProjectLink\Work-随机数\project 下工作。可复制路径和 Codex 提示词。先审阅项目指令、脚本和依赖，保留本机沙盒和执行审批。不要把个人文件放入副本。模型可能处理提交给它的代码或日志，请确保对方知情同意。
 4. 改完后 Dev 点「预览与回传」，检查差异和文件清单。此时文件内容已固定，如有新修改先刷新。选择回传并确认。取消勾选的文件可能在对方差异清单中显示缺失。不要据此删除原始文件。
 5. Host 收到的新副本位于 %USERPROFILE%\ProjectLink\Review-随机数\project。上一级的 Changes.txt 列出新增、修改和缺失。审阅后手动合并，不要用副本覆盖原项目。连接最长 12 小时，保持在线不休眠。断线后重新配对，手动将已有改动合并到新工作副本。
-6. 关闭窗口可停止传输。传出副本无法远程收回，双方应按约定清理。记得撤销 Tailscale 设备共享。
+6. 关闭窗口可停止传输。传出副本无法远程收回，双方应按约定清理。使用 Tailscale 时记得撤销设备共享。
 
 文件范围
 本工具只支持常见源码和文本快照。每文件不超过 3 MiB，合计不超过 32 MiB、4000 个文件，相对路径至多 220 字节。自动跳过点开头的文件及文件夹、常见凭据名称、虚拟环境、链接、硬链接、重解析点及二进制等。不会读取 .gitignore。请手动检查 CSV、笔记本、配置和代码里的敏感内容。避免云盘、网络盘和扫描期间的并发修改。

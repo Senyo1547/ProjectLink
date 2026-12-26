@@ -769,3 +769,88 @@ section p {
     min-height: 230px;
   }
 }
+
+/* Three explicit transports, with both ends of the private link visible. */
+.modes {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.mode {
+  padding: 16px;
+  gap: 10px;
+}
+.wg {
+  border-top: 1px solid #ebedf5;
+  padding: 13px 20px;
+}
+.fields {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr 1fr;
+  gap: 12px;
+}
+.fields label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  color: #596079;
+  min-width: 0;
+}
+.fields input {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid #d3d8e7;
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: #1c233a;
+  font:
+    14px Consolas,
+    monospace;
+}
+.wgstatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #626b83;
+  font-size: 13px;
+  margin-top: 10px;
+}
+@media (max-width: 965px) {
+  .mode {
+    padding: 12px 10px;
+    gap: 7px;
+  }
+  .mode b {
+    font-size: 14px;
+  }
+  .mode > svg {
+    display: none;
+  }
+  .wg {
+    padding: 10px 14px;
+  }
+  .fields {
+    gap: 8px;
+  }
+  .wgstatus {
+    font-size: 12px;
+  }
+}
+@media (max-height: 790px) {
+  article {
+    gap: 14px;
+    padding-block: 18px;
+  }
+  .hero {
+    min-height: 100px;
+  }
+  .art {
+    max-width: 195px;
+  }
+  .foot {
+    padding-top: 12px;
+  }
+  .row {
+    padding-block: 12px;
+  }
+}

@@ -36,12 +36,12 @@ func TestPairAndReturn(t *testing.T) {
 	defer d.stop()
 	_, e := h.scanAt(dir)
 	must(e)
-	inv, e := h.host("127.0.0.1", []string{"task.md"}, "")
+	inv, e := h.host(transport{ip: "127.0.0.1"}, []string{"task.md"}, "")
 	must(e)
-	if d.connect("100.100.12.9", inv) == nil {
+	if d.connect(transport{ip: "100.100.12.9"}, inv) == nil {
 		t.Fatal("cross-mode join")
 	}
-	must(d.connect("127.0.0.1", inv))
+	must(d.connect(transport{ip: "127.0.0.1"}, inv))
 	hv, dv := until(t, h, "verify"), until(t, d, "verify")
 	if len(hv.Check) != 9 || hv.Check != dv.Check || dv.Path != "" {
 		t.Fatal("wrong verification state")
@@ -80,9 +80,9 @@ func TestDecline(t *testing.T) {
 	defer h.stop()
 	defer d.stop()
 	h.preview = Files{"note.md": []byte("do not send")}
-	inv, e := h.host("127.0.0.1", []string{"note.md"}, "")
+	inv, e := h.host(transport{ip: "127.0.0.1"}, []string{"note.md"}, "")
 	must(e)
-	must(d.connect("127.0.0.1", inv))
+	must(d.connect(transport{ip: "127.0.0.1"}, inv))
 	until(t, h, "verify")
 	until(t, d, "verify")
 	h.stop()

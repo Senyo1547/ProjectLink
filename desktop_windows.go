@@ -130,9 +130,9 @@ func (a *App) Preview() (List, error) {
 	}
 	return s.scanAt(s.state().Path)
 }
-func (a *App) Invite(local bool, names []string, image string) (string, error) {
+func (a *App) Invite(c Connection, names []string, image string) (string, error) {
 	s := a.session()
-	ip, e := a.address(local)
+	link, e := a.resolve(c)
 	if e != nil {
 		return "", e
 	}
@@ -142,25 +142,15 @@ func (a *App) Invite(local bool, names []string, image string) (string, error) {
 			return "", e
 		}
 	}
-	return s.host(ip, names, image)
+	return s.host(link, names, image)
 }
-func (a *App) address(local bool) (string, error) {
-	if local {
-		return "127.0.0.1", nil
-	}
-	ip := a.Network().IP
-	if !valid(ip) {
-		return "", errors.New("未连接 Tailscale，请检查网络")
-	}
-	return ip, nil
-}
-func (a *App) Join(local bool, invite string) error {
+func (a *App) Join(c Connection, invite string) error {
 	s := a.session()
-	ip, e := a.address(local)
+	link, e := a.resolve(c)
 	if e != nil {
 		return e
 	}
-	return s.connect(ip, invite)
+	return s.connect(link, invite)
 }
 func (a *App) Action(kind string, files []string) error { return a.session().action(kind, files) }
 func (a *App) Reveal() error {

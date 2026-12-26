@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -72,8 +73,11 @@ func allowed(p string) bool {
 	}
 	return strings.Contains(" .py .pyi .ipynb .r .rmd .m .jl .md .txt .rst .html .css .scss .js .jsx .tsx .ts .vue .svelte .c .cc .cpp .cs .java .kt .h .hpp .go .rs .sql .json .yaml .yml .toml .xml .sh .bat .ps1 .lua .rb .php .dart .swift .tex .gradle .csproj .sln .cmake .mod .sum .lock .qmd .tsv .csv .svg ", " "+filepath.Ext(s)+" ") && filepath.Ext(s) != ""
 }
+
+var tunnelSecret = regexp.MustCompile("(?im)^[ \\t]*(privatekey|presharedkey)[ \\t]*=")
+
 func content(b []byte) bool {
-	return len(b) <= maxFile && utf8.Valid(b) && !bytes.Contains(b, []byte{0}) && !bytes.Contains(b, []byte("PRIVATE KEY-----"))
+	return len(b) <= maxFile && utf8.Valid(b) && !bytes.Contains(b, []byte{0}) && !bytes.Contains(b, []byte("PRIVATE KEY-----")) && !tunnelSecret.Match(b)
 }
 func validate(f Files) error {
 	seen := map[string]bool{}

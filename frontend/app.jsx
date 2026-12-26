@@ -97,7 +97,14 @@ function App() {
   const [s, S] = use({ Phase: "idle" }),
     [n, N] = use({}),
     [step, Step] = use(0),
-    [local, Local] = use(false),
+    [mode, Mode] = use("wireguard"),
+    [cfg, Cfg] = use({
+      Tunnel: "ProjectLinkWG",
+      Host: "10.203.87.1",
+      Dev: "10.203.87.2",
+    }),
+    [wgIP, WgIP] = use(""),
+    [wgError, WgError] = use(""),
     [diag, D] = use(""),
     [busy, B] = use(""),
     [err, E] = use(""),
@@ -136,7 +143,30 @@ function App() {
       B("");
     }
   };
-  const net = async () => N(await api.Network());
+  const local = mode === "local",
+    wg = mode === "wireguard";
+  const connection = { ...cfg, Mode: mode };
+  const net = async (m = mode) => {
+    if (m === "tailscale") N(await api.Network());
+    if (m === "wireguard") {
+      WgIP("");
+      WgError("");
+      try {
+        WgIP(await api.CheckWireGuard({ ...cfg, Mode: m }));
+      } catch (e) {
+        WgError(String(e));
+      }
+    }
+  };
+  const deployment = () =>
+    run("准备部署", async () => {
+      const attached = await api.CopyDeployment(connection);
+      say(
+        attached
+          ? "已复制 Host 部署信息，包含 Dev 公钥"
+          : "已复制部署步骤，需另行提供 Dev 公钥",
+      );
+    });
   const check = async () => {
     D("");
     await api.Check();
@@ -175,7 +205,7 @@ function App() {
   useEffect(() => {
     if (err) document.querySelector("article")?.scrollTo(0, 0);
   }, [err]);
-  const ready = diag && (local || n.IP),
+  const ready = diag && (wg ? wgIP : local || n.IP),
     nick = host ? "共享端" : "开发端";
   const copy = (k) =>
     run("复制", async () => {
@@ -245,14 +275,19 @@ function App() {
         </div>
         <div className="modes">
           {[
-            [false, Wifi, "跨设备协作", "通过 Tailscale 连接两台电脑"],
-            [true, Laptop, "本机演练", "同一台电脑运行两个程序"],
+            ["wireguard", ShieldCheck, "WireGuard", "自建加密隧道"],
+            ["tailscale", Wifi, "Tailscale", "共享设备连接"],
+            ["local", Laptop, "本机演练", "同机运行两端"],
           ].map(([v, Icon, t, p]) => (
             <button
               key={t}
-              className={"mode " + (v === local ? "selected" : "")}
+              aria-pressed={v === mode}
+              disabled={!!busy}
+              className={"mode " + (v === mode ? "selected" : "")}
               onClick={() => {
-                Local(v);
+                if (busy) return;
+                Mode(v);
+                run("检测中", () => net(v));
                 E("");
               }}
             >
@@ -261,7 +296,7 @@ function App() {
                 <b>{t}</b>
                 <p>{p}</p>
               </div>
-              <span className="radio">{v === local && <Check />}</span>
+              <span className="radio">{v === mode && <Check />}</span>
             </button>
           ))}
         </div>
@@ -289,7 +324,45 @@ function App() {
               <span>{busy ? "检测中" : "请重新检测"}</span>
             )}
           </Row>
-          {local ? (
+          {wg ? (
+            <div className="wg">
+              <div className="fields">
+                {[
+                  ["Tunnel", "隧道名称"],
+                  ["Host", host ? "Host 本机 IP" : "Host 对端 IP"],
+                  ["Dev", host ? "Dev 对端 IP" : "Dev 本机 IP"],
+                ].map(([key, title]) => (
+                  <label key={key}>
+                    {title}
+                    <input
+                      value={cfg[key]}
+                      maxLength={key === "Tunnel" ? 32 : 15}
+                      disabled={!!busy}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(e) => {
+                        Cfg({ ...cfg, [key]: e.target.value.trim() });
+                        WgIP("");
+                        WgError("");
+                        E("");
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="wgstatus">
+                {wgIP ? (
+                  <span className="good">
+                    <Check />
+                    接口和路由已核对 · {wgIP}
+                  </span>
+                ) : (
+                  <span>{wgError || "填入隧道内地址后点击「重新检测」"}</span>
+                )}
+                {btn("复制部署给 Codex", deployment, Copy, "soft small")}
+              </div>
+            </div>
+          ) : local ? (
             <Row
               icon={Monitor}
               title="仅本机可用"
@@ -335,7 +408,13 @@ function App() {
             </Row>
           )}
         </div>
-        {local ? (
+        {wg ? (
+          <Note>
+            {host
+              ? "在本机 Codex 粘贴部署信息。仅向指定 Dev 开放隧道内 TCP 42327。"
+              : "首次配置时，将部署信息私发给 Host 在其 Codex 中粘贴。Dev 无需开放入站端口。"}
+          </Note>
+        ) : local ? (
           <Note>双方都选「本机演练」。共享端可直接选用内置示例项目。</Note>
         ) : (
           <div className="hint">
@@ -502,7 +581,7 @@ function App() {
                   "生成邀请",
                   () =>
                     run("生成邀请", async () => {
-                      await api.Invite(local, sel, test ? img.trim() : "");
+                      await api.Invite(connection, sel, test ? img.trim() : "");
                       Step(2);
                       L(null);
                       try {
@@ -603,7 +682,14 @@ function App() {
             maxLength={240}
             onChange={(e) => V(e.target.value)}
           />
-          <p>连接模式　{local ? "本机演练" : "Tailscale 跨设备协作"}</p>
+          <p>
+            连接模式　
+            {local
+              ? "本机演练"
+              : wg
+                ? "WireGuard · " + cfg.Host
+                : "Tailscale 跨设备协作"}
+          </p>
         </div>
         <Note>
           连接后将显示一组核对码。请确认对方身份，收到副本后再审阅项目内容。
@@ -612,7 +698,7 @@ function App() {
           {prev(() => Step(0))}
           {btn(
             "开始连接",
-            () => run("连接中", () => api.Join(local, inv.trim())),
+            () => run("连接中", () => api.Join(connection, inv.trim())),
             Link2,
             "primary",
             !inv.trim(),
@@ -711,7 +797,7 @@ function App() {
             <pre>{s.Changes || "没有内容差异"}</pre>
             <Note>
               {host
-                ? "请审阅后手动合并。跨设备协作结束后请撤销 Tailscale 设备共享。"
+                ? "请审阅后手动合并。协作结束后请停用专用隧道或撤销设备共享。"
                 : "请确认对方已收到文件，按约定清理本地副本。"}
             </Note>
           </>
@@ -767,7 +853,7 @@ function App() {
             )}
           {host &&
             done &&
-            !local &&
+            mode === "tailscale" &&
             btn("管理设备共享", () => link("share"), ArrowUpRight, "soft")}
         </div>
       </>
@@ -814,7 +900,7 @@ function App() {
   const dialog = {
     help: [
       "协作指南",
-      "① 两人各自登录 Tailscale，共享端将指定电脑共享给开发者，并限制可访问端口。也可以同机运行两端，均选「本机演练」。\n\n② 共享端选择项目、核对清单并发送邀请码。开发者粘贴后，将短码告诉共享端。核对一致后才传送。\n\n③ 开发者在副本中工作，再预览并回传。共享端手动审阅合并。请在 12 小时内完成，断线后需要重新配对。",
+      "① 两端选同一模式。WireGuard 首次使用请在 Dev 复制部署信息，交给 Host 的 Codex，双方配置后重新检测。Tailscale 需先共享设备并限制端口。本机演练无需联网。\n\n② 共享端选择项目、核对清单并发送邀请码。开发者粘贴后，将短码告诉共享端。核对一致后才传送。\n\n③ 开发者在副本中工作，再预览并回传。共享端手动审阅合并。请在 12 小时内完成，断线后需要重新配对。",
     ],
     stop: [
       "断开本次连接？",
@@ -853,7 +939,7 @@ function App() {
         <div className="space" />
         <Orbit />
         <button className="version" onClick={() => link("repo")}>
-          v2.0.0　·　Windows x64 <ArrowUpRight />
+          v2.1.0　·　Windows x64 <ArrowUpRight />
         </button>
       </aside>
       <main>
