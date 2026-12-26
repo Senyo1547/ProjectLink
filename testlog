@@ -1,14 +1,9 @@
-ProjectLink v2.1.0 | Windows 11 x64 | Go 1.27.5 | Node 24.24.0
-go mod verify, go vet and govulncheck (desktop production) passed. npm audit reported zero vulnerabilities.
-React smoke test (jsdom, mock Wails API) passed for Host and Dev across all three modes.
-Both Windows GUI executables started and responded. Both archives checked for PE x64, expected files and matching bytes.
-Not run: two-machine WireGuard or Tailscale, live firewall isolation, NAT mapping and Docker Desktop.
-
-PL_PYTEST=1 go test -count=1 -tags 'desktop production' -v .
+v2.1.1 Windows amd64 | go mod verify, go vet, npm audit passed
+No vulnerabilities found.
 === RUN   TestPeerPolicy
 --- PASS: TestPeerPolicy (0.00s)
 === RUN   TestDemoRoundTrip
---- PASS: TestDemoRoundTrip (0.05s)
+--- PASS: TestDemoRoundTrip (0.06s)
 === RUN   TestKeyFiltering
 --- PASS: TestKeyFiltering (0.00s)
 === RUN   TestTunnelRoutes
@@ -23,20 +18,28 @@ PL_PYTEST=1 go test -count=1 -tags 'desktop production' -v .
 === RUN   TestSSH/client-key
 === RUN   TestSSH/server-key
 === RUN   TestSSH/shell
---- PASS: TestSSH (0.20s)
-    --- PASS: TestSSH/valid (0.20s)
+--- PASS: TestSSH (0.19s)
+    --- PASS: TestSSH/valid (0.18s)
     --- PASS: TestSSH/client-key (0.00s)
     --- PASS: TestSSH/server-key (0.00s)
     --- PASS: TestSSH/shell (0.00s)
 === RUN   TestRunner
---- PASS: TestRunner (0.76s)
+--- PASS: TestRunner (0.78s)
 === RUN   TestSelf
 通过  目录筛选、硬链接、越界路径、中文文件名
 通过  本机 SSH 双向认证、收发测试。未测试公网、Tailscale 或 Docker。
 --- PASS: TestSelf (0.01s)
 === RUN   TestPairAndReturn
---- PASS: TestPairAndReturn (0.04s)
+--- PASS: TestPairAndReturn (0.05s)
 === RUN   TestDecline
 --- PASS: TestDecline (0.02s)
+=== RUN   TestReturnRequiresSaveConfirmation
+=== RUN   TestReturnRequiresSaveConfirmation/reply=
+=== RUN   TestReturnRequiresSaveConfirmation/reply=log
+=== RUN   TestReturnRequiresSaveConfirmation/reply=ack
+--- PASS: TestReturnRequiresSaveConfirmation (0.00s)
+    --- PASS: TestReturnRequiresSaveConfirmation/reply= (0.00s)
+    --- PASS: TestReturnRequiresSaveConfirmation/reply=log (0.00s)
+    --- PASS: TestReturnRequiresSaveConfirmation/reply=ack (0.00s)
 PASS
-ok  	projectlink	1.911s
+ok  	projectlink	1.873s
