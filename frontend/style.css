@@ -436,6 +436,10 @@ section {
   padding-top: 19px;
   border-top: 1px solid var(--border);
 }
+.transfer {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .hint,
 .note {
   font-size: 13px;
@@ -721,6 +725,10 @@ section p {
   }
   .actions {
     gap: 4px;
+  }
+  .transfer button {
+    padding-inline: 11px;
+    gap: 6px;
   }
 }
 @media (max-height: 630px) {

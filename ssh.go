@@ -100,6 +100,10 @@ type Msg struct {
 	Data Files
 	Text string
 	Test bool
+	// Older peers ignore unknown JSON fields. Only a capable Host advertises
+	// checkpoints, and only a checkpoint and its receipt carry a sequence.
+	CanContinue bool `json:",omitempty"`
+	Sequence    int  `json:",omitempty"`
 }
 
 func send(w io.Writer, m Msg) error {

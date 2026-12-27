@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,9 +13,14 @@ import (
 
 func until(t *testing.T, s *Session, phase string) State {
 	t.Helper()
+	return untilReturn(t, s, phase, 0)
+}
+
+func untilReturn(t *testing.T, s *Session, phase string, minReturns int) State {
+	t.Helper()
 	for i := 0; i < 500; i++ {
 		v := s.state()
-		if v.Phase == phase {
+		if v.Phase == phase && v.Returns >= minReturns {
 			return v
 		}
 		if v.Phase == "failed" {
@@ -22,9 +28,163 @@ func until(t *testing.T, s *Session, phase string) State {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("expected %s, got %s", phase, s.state().Phase)
+	v := s.state()
+	t.Fatalf("expected %s after at least %d returns, got %s after %d", phase, minReturns, v.Phase, v.Returns)
 	return State{}
 }
+
+func TestCheckpointAndContinue(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	t.Setenv("USERPROFILE", base)
+	h, d := newSession("Host"), newSession("Dev")
+	defer h.stop()
+	defer d.stop()
+	original := Files{"task.md": []byte("original")}
+	h.preview = original
+	loop := transport{ip: "127.0.0.1"}
+	names := []string{"task.md"}
+	invite, err := h.host(loop, names, "")
+	must(err)
+	must(d.connect(loop, invite))
+	if until(t, h, "verify").Check != until(t, d, "verify").Check {
+		t.Fatal("pairing mismatch")
+	}
+	must(h.action("approve", nil))
+	host, dev := until(t, h, "work"), until(t, d, "work")
+	if !dev.CanContinue || dev.Returns != 0 || host.Returns != 0 {
+		t.Fatal("new session did not negotiate checkpoints")
+	}
+	must(os.WriteFile(filepath.Join(dev.Path, "local.md"), []byte("not selected"), 0600))
+	reviews := map[string]string{}
+	for n := 1; n <= maxCheckpoints+1; n++ {
+		content := fmt.Sprintf("revision %d", n)
+		if n == 2 {
+			content = "original" // Diff must always compare with the initial share.
+		}
+		file := filepath.Join(dev.Path, "task.md")
+		must(os.WriteFile(file, []byte(content), 0600))
+		_, err := d.scanAt(dev.Path)
+		must(err)
+		must(os.WriteFile(file, []byte("changed after preview"), 0600))
+		action, phase := "checkpoint", "work"
+		if n > maxCheckpoints {
+			if d.action("checkpoint", names) == nil {
+				t.Fatal("continued beyond the limit")
+			}
+			action, phase = "return", "done"
+		}
+		must(d.action(action, names))
+		sent := untilReturn(t, d, phase, n)
+		saved := untilReturn(t, h, phase, n)
+		if sent.Path != dev.Path || sent.Deadline != dev.Deadline || saved.Deadline != host.Deadline {
+			t.Fatal("work directory or session deadline changed")
+		}
+		if sent.CanContinue != (n < maxCheckpoints) || saved.Path == dev.Path || saved.Path == "" {
+			t.Fatalf("wrong continuation state or review path after return %d", n)
+		}
+		want := diff(original, Files{"task.md": []byte(content)})
+		for _, v := range []State{sent, saved} {
+			if v.Returns != n || v.Count != 1 || v.Size != len(content) || v.Changes != want {
+				t.Fatalf("incorrect %s receipt for return %d", v.Role, n)
+			}
+		}
+		report, err := os.ReadFile(filepath.Join(filepath.Dir(saved.Path), "Changes.txt"))
+		must(err)
+		if strings.TrimPrefix(string(report), "\ufeff") != want {
+			t.Fatalf("incorrect report for return %d", n)
+		}
+		if _, exists := reviews[saved.Path]; exists {
+			t.Fatal("reused an earlier review directory")
+		}
+		reviews[saved.Path] = content
+		if d.action("checkpoint", names) == nil || d.action("return", names) == nil {
+			t.Fatal("accepted a second send without a fresh preview")
+		}
+	}
+	for dir, want := range reviews {
+		got, _, err := scan(dir)
+		must(err)
+		if len(got) != 1 || string(got["task.md"]) != want {
+			t.Fatal("a snapshot changed or included an unselected file")
+		}
+	}
+}
+
+func TestLegacyHostFinalReturn(t *testing.T) {
+	d := newSession("Dev")
+	defer d.stop()
+	d.v.Phase = "work" // A legacy start packet does not advertise CanContinue.
+	d.preview = Files{"task.md": []byte("edited")}
+	names := []string{"task.md"}
+	if d.action("checkpoint", names) == nil || d.state().Phase != "work" {
+		t.Fatal("tried to send a checkpoint to a legacy host")
+	}
+	must(d.action("return", names))
+	var reply, request bytes.Buffer
+	must(send(&reply, Msg{Op: "ok"}))
+	ch := struct {
+		io.Reader
+		io.Writer
+	}{&reply, &request}
+	must(d.work(ch, "", nil))
+	first, err := recv(&request)
+	must(err)
+	last, err := recv(&request)
+	must(err)
+	if first.Op != "return" || first.Sequence != 0 || last.Op != "ack" || request.Len() != 0 {
+		t.Fatal("legacy return handshake changed")
+	}
+	if v := d.state(); v.Phase != "done" || v.Returns != 1 || v.CanContinue {
+		t.Fatal("legacy return did not finish")
+	}
+}
+
+func TestCheckpointRequiresMatchingReceipt(t *testing.T) {
+	for _, receipt := range []Msg{{}, {Op: "ok"}, {Op: "saved"}, {Op: "saved", Sequence: 1}, {Op: "saved", Sequence: 3}} {
+		t.Run(fmt.Sprintf("%s-%d", receipt.Op, receipt.Sequence), func(t *testing.T) {
+			d := newSession("Dev")
+			defer d.stop()
+			d.v.Phase, d.v.CanContinue = "work", true
+			d.v.Returns, d.v.Changes = 1, "last confirmed"
+			d.preview = Files{"task.md": []byte("second")}
+			names := []string{"task.md"}
+			must(d.action("checkpoint", names))
+			if d.action("checkpoint", names) == nil || d.action("return", names) == nil {
+				t.Fatal("accepted concurrent sends")
+			}
+			var reply bytes.Buffer
+			if receipt.Op != "" {
+				must(send(&reply, receipt))
+			}
+			ch := struct {
+				io.Reader
+				io.Writer
+			}{&reply, io.Discard}
+			d.launch(func() error { return d.work(ch, "", nil) })
+			v := until(t, d, "failed")
+			if v.Returns != 1 || v.Changes != "last confirmed" || v.CanContinue {
+				t.Fatal("invalid receipt replaced the last confirmed result")
+			}
+		})
+	}
+}
+
+func TestCheckpointRequiresManualPreview(t *testing.T) {
+	d := newSession("Dev")
+	defer d.stop()
+	d.v.Phase, d.v.Testing, d.v.CanContinue = "work", true, true
+	d.preview = Files{"task.md": []byte("old")}
+	must(d.action("auto", nil))
+	if d.action("checkpoint", []string{"task.md"}) == nil {
+		t.Fatal("checkpoint while automatic testing enabled")
+	}
+	must(d.action("auto", nil))
+	if d.action("checkpoint", []string{"task.md"}) == nil {
+		t.Fatal("preview survived an automatic testing toggle")
+	}
+}
+
 func TestPairAndReturn(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("HOME", base)

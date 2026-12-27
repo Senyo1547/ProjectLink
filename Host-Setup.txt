@@ -1,9 +1,9 @@
-请直接在这台 Windows x64 电脑部署 ProjectLink v2.1.1 共享端（Host），无需开发或上传代码。只处理本次协作，不读取其他项目、账号、聊天或私人文件。涉及管理员权限、网络或路由器变更时先让本机用户确认。
+请直接在这台 Windows x64 电脑部署 ProjectLink v2.2.0 共享端（Host），无需开发或上传代码。只处理本次协作，不读取其他项目、账号、聊天或私人文件。涉及管理员权限、网络或路由器变更时先让本机用户确认。
 
 隧道 {{TUNNEL}}，Host {{HOST}}/32，Dev {{DEV}}/32。Dev WireGuard 公钥：
 {{KEY}}
 
-1. 先检查现有安装。只从 https://github.com/Senyo1547/ProjectLink/releases/tag/v2.1.1 获取 ProjectLink-Host.zip 和 SHA256.txt，对照该标签仓库内的 SHA256.txt 验证压缩包，校验失败就停止。检查源码及解压内容后，在新的本地目录完整解压。程序未签名，不关闭安全防护。已有同版时复用，勿覆盖原配置。
+1. 先检查现有安装。只从 https://github.com/Senyo1547/ProjectLink/releases/tag/v2.2.0 获取 ProjectLink-Host.zip 和 SHA256.txt，对照该标签仓库内的 SHA256.txt 验证压缩包，校验失败就停止。检查源码及解压内容后，在新的本地目录完整解压。程序未签名，不关闭安全防护。已有同版时复用，勿覆盖原配置。
 2. 检查 WireGuard、地址冲突、默认路由、代理、其他 VPN、防火墙和 UDP 51820 是否空闲。需要时从 https://www.wireguard.com/install/ 安装官方 Windows x64 版并验证 WireGuard LLC 签名。若已有同名隧道，核对公开参数，勿覆盖或重建密钥。缺少 Dev 公钥或有冲突时先核实。
 3. 在本机使用官方 WireGuard 新建上述专用隧道，Address 仅用 Host /32，ListenPort 选空闲 UDP 端口（首选 51820）。私钥本机生成，仅由 WireGuard 安全保存，不能出现在聊天、日志、剪贴板、命令行或仓库中。绝不索要 Dev 私钥。仅添加该 Dev 公钥作为 Peer，AllowedIPs 仅为 Dev /32，Host 不填对端 Endpoint。不要设置 DNS、默认路由、脚本、转发、网桥或隧道 NAT。
 4. 激活前先检查有效防火墙策略。仅允许 Dev 从隧道访问 Host 隧道 IP 的 TCP 42327，规则限此程序、接口和地址。审查已有宽泛规则，确保隧道不能访问其他服务或局域网，不能由 Host 向 Dev 发起新连接。不能保证隔离就保持停用并报告。不安装 OpenSSH，不开放 RDP、SMB。公网只为本项目放行 WireGuard UDP；若需要路由器映射，仅映射该 UDP 端口，不映射 TCP 42327。保留其他网络设置。不要通过代理出口推断公网 IP。

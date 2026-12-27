@@ -38,9 +38,9 @@ type List struct {
 }
 type State struct {
 	Role, Phase, IP, Peer, Invite, Check, Error, Path, Changes, Log string
-	Count, Size, Tests                                              int
+	Count, Size, Tests, Returns                                     int
 	Deadline                                                        int64
-	Testing, Auto                                                   bool
+	Testing, Auto, CanContinue                                      bool
 }
 
 // Session owns the temporary keys, approved snapshot and a single SSH connection.
@@ -88,6 +88,7 @@ func (s *Session) stop() {
 func (s *Session) fail(err error) {
 	s.edit(func(v *State) {
 		v.Phase = "failed"
+		v.CanContinue = false
 		v.Invite = ""
 		v.Error = err.Error()
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
@@ -196,6 +197,22 @@ func volume(v *State, f Files) {
 		v.Size += len(b)
 	}
 }
+
+// Bound the number of Review directories per approval. A final return is
+// always available, even after the last intermediate snapshot.
+const maxCheckpoints = 20
+
+func recordReturn(v *State, f Files, report string, final bool) {
+	v.Returns++
+	v.Changes = report
+	volume(v, f)
+	v.CanContinue = v.CanContinue && !final && v.Returns < maxCheckpoints
+	v.Phase = "work"
+	if final {
+		v.Phase = "done"
+	}
+}
+
 func isLocal(ip string) bool { return ip == "127.0.0.1" }
 func makeInvite(ip string, k ssh.Signer, nonce string) string {
 	return "PL2/" + ip + "/" + base64.RawURLEncoding.EncodeToString(k.PublicKey().Marshal()) + "/" + nonce
@@ -336,7 +353,7 @@ func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files,
 		end = time.Now().Add(12 * time.Hour)
 		raw.SetDeadline(end)
 		s.edit(func(v *State) { v.Phase = "sending"; v.Deadline = end.Unix() })
-		if e = send(ch, Msg{Op: "start", Data: f, Test: img != ""}); e != nil {
+		if e = send(ch, Msg{Op: "start", Data: f, Test: img != "", CanContinue: true}); e != nil {
 			return e
 		}
 		s.edit(func(v *State) { v.Phase = "work" })
@@ -360,13 +377,27 @@ func (s *Session) serve(l *net.TCPListener, k ssh.Signer, nonce string, f Files,
 					return e
 				}
 				s.edit(func(v *State) { v.Phase = "work"; v.Log = log })
-			case "return":
+			case "checkpoint", "return":
+				final := m.Op == "return"
+				if !final && (m.Sequence != s.state().Returns+1 || m.Sequence > maxCheckpoints) {
+					return errors.New("回传序号无效或已达到连续回传上限")
+				}
 				report := diff(f, m.Data)
 				dir, e := folder("Review", m.Data, report, "Changes.txt")
 				if e != nil {
 					return e
 				}
-				s.edit(func(v *State) { v.Path = dir; v.Changes = report; v.Phase = "done"; volume(v, m.Data) })
+				s.edit(func(v *State) {
+					v.Path = dir
+					recordReturn(v, m.Data, report, final)
+				})
+				if !final {
+					if e = send(ch, Msg{Op: "saved", Sequence: m.Sequence}); e != nil {
+						return e
+					}
+					continue
+				}
+				// Keep the final ok/ack exchange compatible with older Dev clients.
 				if send(ch, Msg{Op: "ok"}) == nil {
 					raw.SetReadDeadline(time.Now().Add(5 * time.Second))
 					recv(ch)
@@ -446,6 +477,7 @@ func (s *Session) connect(link transport, invite string) error {
 			v.Phase = "work"
 			v.Path = dir
 			v.Testing = m.Test
+			v.CanContinue = m.CanContinue
 			v.Deadline = end.Unix()
 			volume(v, m.Data)
 		})
@@ -501,20 +533,34 @@ func (s *Session) work(ch io.ReadWriter, dir string, gone <-chan struct{}) error
 			s.mu.Unlock()
 			cmd = command{"test", files}
 		}
-		if e := send(ch, Msg{Op: cmd.kind, Data: cmd.files}); e != nil {
+		request := Msg{Op: cmd.kind, Data: cmd.files}
+		if cmd.kind == "checkpoint" {
+			request.Sequence = s.state().Returns + 1
+		}
+		if e := send(ch, request); e != nil {
 			return e
 		}
 		res, e := recv(ch)
 		if e != nil {
 			return e
 		}
-		if cmd.kind == "return" {
-			if res.Op != "ok" {
+		if cmd.kind == "checkpoint" || cmd.kind == "return" {
+			final := cmd.kind == "return"
+			if final {
+				if res.Op != "ok" {
+					return errors.New("对方未确认保存")
+				}
+				send(ch, Msg{Op: "ack"})
+			} else if res.Op != "saved" || res.Sequence != request.Sequence {
 				return errors.New("对方未确认保存")
 			}
-			send(ch, Msg{Op: "ack"})
-			s.edit(func(v *State) { v.Phase = "done"; v.Changes = diff(s.original, cmd.files); volume(v, cmd.files) })
-			return nil
+			s.edit(func(v *State) {
+				recordReturn(v, cmd.files, diff(s.original, cmd.files), final)
+			})
+			if final {
+				return nil
+			}
+			continue
 		}
 		if res.Op != "log" || len(res.Text) > 256000 {
 			return errors.New("测试返回无效")
@@ -585,7 +631,10 @@ func (s *Session) action(kind string, names []string) error {
 		return e
 	}
 	switch kind {
-	case "return":
+	case "checkpoint", "return":
+		if kind == "checkpoint" && (!v.CanContinue || v.Returns >= maxCheckpoints) {
+			return errors.New("共享端不支持连续回传或次数已满，仍可回传并结束")
+		}
 		v.Phase = "sending"
 	case "test":
 		if !v.Testing || v.Tests >= 20 {

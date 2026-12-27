@@ -36,6 +36,8 @@ import { Mark, Art, Orbit } from "./art";
 import "./style.css";
 const api = window.go.main.App;
 const returnAction = "return";
+const checkpointAction = "checkpoint";
+const maxCheckpoints = 20;
 const size = (n) =>
   n < 1024
     ? n + " B"
@@ -185,7 +187,14 @@ function App() {
     bad = stage === "failed",
     idle = stage === "idle",
     work = stage === "work",
-    testing = stage === "testing";
+    testing = stage === "testing",
+    returns = s.Returns || 0,
+    canContinue = s.CanContinue && returns < maxCheckpoints;
+  const returnHint = canContinue
+    ? `还可回传并继续 ${maxCheckpoints - returns} 次。选择「回传并结束」会断开连接。`
+    : returns >= maxCheckpoints
+      ? "已完成 20 次中途回传。还可回传一次，完成后连接将结束。"
+      : "当前共享端仅支持回传并结束。双方升级到 v2.2.0 后可多次回传。";
   const steps = host
     ? ["连接准备", "选择文件", "安全配对", "接收成果"]
     : ["连接准备", "安全配对", "开发与测试", "确认回传"];
@@ -196,11 +205,9 @@ function App() {
       : bad
         ? step
         : work || testing || stage === "sending"
-          ? host || (list && stage === "sending")
+          ? host || list || stage === "sending"
             ? 3
-            : list
-              ? 3
-              : 2
+            : 2
           : host
             ? 2
             : 1;
@@ -251,7 +258,9 @@ function App() {
     run("提交", async () => {
       M("");
       await api.Action(kind, sel);
-      if (kind !== returnAction) L(null);
+      // The backend consumes the preview immediately. A fast save may finish
+      // between two polls, so never wait to observe "sending" to discard it.
+      L(null);
     });
   const btn = (text, fn, Icon, kind = "", disabled = false, end = false) => (
     <Button
@@ -538,7 +547,7 @@ function App() {
         </div>
         {!host && (
           <details>
-            <summary>扫描时的改动清单（勾选前）</summary>
+            <summary>与初始副本对比（勾选前）</summary>
             <pre>{list.Diff || "暂未检测到文件改动"}</pre>
           </details>
         )}
@@ -567,14 +576,14 @@ function App() {
         <Note>
           {host
             ? "只传送清单内勾选的文件。请检查表格、配置和源码中的敏感内容。"
-            : "将发送预览时的副本。未勾选的文件不回传，可能在对方清单中显示为缺失。"}
+            : "修改后请刷新，新增文件请手动勾选。只发送勾选的副本，未选文件可能显示为缺失。"}
         </Note>
         <div className="foot">
           {prev(() => {
             L(null);
             E("");
           })}
-          <div className="actions">
+          <div className="actions transfer">
             {!host &&
               s.Testing &&
               s.Tests < 20 &&
@@ -585,30 +594,42 @@ function App() {
                 "soft",
                 !sel.length,
               )}
-            {host
-              ? btn(
-                  "生成邀请",
-                  () =>
-                    run("生成邀请", async () => {
-                      await api.Invite(connection, sel, test ? img.trim() : "");
-                      Step(2);
-                      L(null);
-                      try {
-                        await api.Copy("invite");
-                        say("邀请码已复制");
-                      } catch {}
-                    }),
-                  Link2,
-                  "primary",
-                  !sel.length || (test && !img.trim()),
-                )
-              : btn(
-                  "回传副本",
+            {host ? (
+              btn(
+                "生成邀请",
+                () =>
+                  run("生成邀请", async () => {
+                    await api.Invite(connection, sel, test ? img.trim() : "");
+                    Step(2);
+                    L(null);
+                    try {
+                      await api.Copy("invite");
+                      say("邀请码已复制");
+                    } catch {}
+                  }),
+                Link2,
+                "primary",
+                !sel.length || (test && !img.trim()),
+              )
+            ) : (
+              <>
+                {btn(
+                  "回传并结束",
                   () => M(returnAction),
-                  Send,
-                  "primary",
+                  canContinue ? null : Send,
+                  canContinue ? "flat" : "primary",
                   !sel.length,
                 )}
+                {canContinue &&
+                  btn(
+                    "回传并继续",
+                    () => M(checkpointAction),
+                    Send,
+                    "primary",
+                    !sel.length,
+                  )}
+              </>
+            )}
           </div>
         </div>
       </>
@@ -746,13 +767,16 @@ function App() {
     if (list && !host && !done)
       return (
         <>
-          <Title
-            name="预览发送内容"
-            sub="只传送所选文本文件。文件有新改动时，请先刷新清单。"
-          />
+          <Title name="预览发送内容" sub={returnHint} />
           {fileList()}
         </>
       );
+    const latestTitle = host
+      ? `已收到第 ${returns} 次回传`
+      : `共享端已保存第 ${returns} 次回传`;
+    const latestHint = host
+      ? "连接仍在继续。下方是最新副本，每次回传都保存在独立目录中。"
+      : "连接仍在继续。可以等待下一项任务，在原工作目录中继续开发。";
     return (
       <>
         <Title
@@ -763,25 +787,36 @@ function App() {
                 : "回传已完成"
               : testing
                 ? "正在运行测试"
-                : host
-                  ? "等待开发者回传"
-                  : "项目已就绪"
+                : returns
+                  ? latestTitle
+                  : host
+                    ? "等待开发者回传"
+                    : "项目已就绪"
           }
           sub={
             done
               ? "连接已结束，原始项目保持不变。"
-              : host
-                ? "对方正在使用所选副本。请保持电脑联网且不要休眠。"
-                : "在自己的 Codex 中打开项目目录，完成修改后预览并回传。"
+              : returns
+                ? latestHint
+                : host
+                  ? "对方正在使用所选副本。请保持电脑联网且不要休眠。"
+                  : "在自己的 Codex 中打开项目目录，完成修改后预览并回传。"
           }
         />
         <div className="card">
           <Row
             icon={done ? Check : Radio}
-            title={s.Count + " 个文件 · " + size(s.Size)}
+            title={
+              (returns ? "本次回传 · " : "") +
+              s.Count +
+              " 个文件 · " +
+              size(s.Size)
+            }
             sub={"对方地址　" + s.Peer}
           >
-            {!done && <span className="good">{timeLeft(s.Deadline, now)}</span>}
+            {!done && (
+              <span className="good">剩余 {timeLeft(s.Deadline, now)}</span>
+            )}
           </Row>
           {s.Path && (
             <div className="path">
@@ -808,7 +843,7 @@ function App() {
         </div>
         {done ? (
           <>
-            <h3>改动清单</h3>
+            <h3>第 {returns} 次回传 · 与初始副本对比</h3>
             <pre>{s.Changes || "没有内容差异"}</pre>
             <Note>
               {host
@@ -818,6 +853,12 @@ function App() {
           </>
         ) : (
           <>
+            {returns > 0 && (
+              <details key={returns}>
+                <summary>第 {returns} 次回传 · 与初始副本对比</summary>
+                <pre>{s.Changes || "没有内容差异"}</pre>
+              </details>
+            )}
             {s.Testing && (
               <div className="card">
                 <Row
@@ -844,8 +885,12 @@ function App() {
             )}
             <Note>
               {host
-                ? "你可以随时断开连接。已经传出的文件副本不会远程删除。"
-                : "先审阅收到的脚本和项目指令，再交给 Codex。请勿将私人文件放入工作目录。"}
+                ? returns
+                  ? "请审阅后手动合并。保持双方联网，断开后需重新配对。"
+                  : "你可以随时断开连接。已经传出的文件副本不会远程删除。"
+                : returns
+                  ? returnHint
+                  : "先审阅收到的脚本和项目指令，再交给 Codex。请勿将私人文件放入工作目录。"}
             </Note>
           </>
         )}
@@ -915,15 +960,19 @@ function App() {
   const dialog = {
     help: [
       "协作指南",
-      "① 两端选同一模式。WireGuard 首次使用请在 Dev 复制部署信息，交给 Host 的 Codex，双方配置后重新检测。Tailscale 需先共享设备并限制端口。本机演练无需联网。\n\n② 共享端选择项目、核对清单并发送邀请码。开发者粘贴后，将短码告诉共享端。核对一致后才传送。\n\n③ 开发者在副本中工作，再预览并回传。共享端手动审阅合并。请在 12 小时内完成，断线后需要重新配对。",
+      "① 两端选同一模式。WireGuard 首次使用请在 Dev 复制部署信息，交给 Host 的 Codex，双方配置后重新检测。Tailscale 需先共享设备并限制端口。本机演练无需联网。\n\n② 共享端选择项目、核对清单并发送邀请码。开发者粘贴后，将短码告诉共享端。核对一致后才传送。\n\n③ 双方使用 v2.2.0 或更高版本时，可在 12 小时内「回传并继续」最多 20 次，最后选择「回传并结束」。每次回传都另存新副本，由共享端审阅合并。断线后需要重新配对。",
     ],
     stop: [
       "断开本次连接？",
       "未回传的工作会留在本机。对方已收到的副本仍会保留。",
     ],
+    [checkpointAction]: [
+      "回传并继续开发？",
+      `将发送 ${sel.length} 个文件。共享端会另存一份副本，双方保持连接。可在当前目录继续开发，剩余时间不会重置。请确认没有敏感内容。`,
+    ],
     [returnAction]: [
-      "确认回传副本？",
-      "将发送 " + sel.length + " 个文件并结束本次连接。请确认没有敏感内容。",
+      "回传并结束连接？",
+      `将发送 ${sel.length} 个文件并结束本次连接。继续开发需要重新配对。请确认没有敏感内容。`,
     ],
     auto: [
       "允许标记文件触发测试？",
@@ -954,7 +1003,7 @@ function App() {
         <div className="space" />
         <Orbit />
         <button className="version" onClick={() => link("repo")}>
-          v2.1.1　·　Windows x64 <ArrowUpRight />
+          v2.2.0　·　Windows x64 <ArrowUpRight />
         </button>
       </aside>
       <main>

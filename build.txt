@@ -1,4 +1,4 @@
-ProjectLink 2.1.1 · Windows amd64
+ProjectLink 2.2.0 · Windows amd64
 Use Go 1.27.5, Node.js 24 + npm, Inkscape and go-winres v0.3.3.
 From the source directory in PowerShell, with tools and GOPATH/bin on PATH:
 
@@ -8,7 +8,7 @@ go install github.com/tc-hib/go-winres@v0.3.3
 npm --prefix frontend ci --ignore-scripts
 npm --prefix frontend test
 inkscape logo.svg --export-filename=icon.png --export-width=256
-go-winres simply --icon icon.png --arch amd64 --manifest gui --product-name ProjectLink --file-description ProjectLink --product-version 2.1.1 --file-version 2.1.1
+go-winres simply --icon icon.png --arch amd64 --manifest gui --product-name ProjectLink --file-description ProjectLink --product-version 2.2.0 --file-version 2.2.0
 $env:GOOS="windows"
 $env:GOARCH="amd64"
 $env:CGO_ENABLED="0"
@@ -16,7 +16,7 @@ foreach ($role in "Host","Dev") {
     go build -buildvcs=false -trimpath -tags "desktop production" -ldflags "-H windowsgui -s -w -X main.role=$role" -o "ProjectLink-$role.exe" .
 }
 
-The frontend test builds frontend/dist and checks the Dev preview, selection, cancel and confirm actions against a simulated Wails API.
+The frontend test builds frontend/dist and checks preview, file selection, cancellation, continued returns, and final confirmation against a simulated Wails API.
 Both roles embed frontend/dist. Distribute each executable alongside Demo/, Demo.Dockerfile, README.txt, Host-Setup.txt and LICENSES.txt.
 Tests on Linux: PL_PYTEST=1 go test -race -count=1 -v . (requires Python with pytest, loopback port 42327 free).
 On Windows run tests after building the frontend, using NTFS (a junction is tested when symlink privileges are unavailable). Windows GUI runtime requires WebView2.
